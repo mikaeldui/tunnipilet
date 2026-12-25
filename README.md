@@ -76,6 +76,8 @@ Use `Stop::siri_id` to obtain the identifiers accepted by `departures`. It is se
 
 ## Terminal dashboard example
 
+<img width="2112" height="1620" alt="image" src="https://github.com/user-attachments/assets/b0874c12-7c97-4ad4-981b-6f85da25eefa" />
+
 Run the colourful interactive Ratatui example in a terminal:
 
 ```bash
