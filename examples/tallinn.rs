@@ -29,7 +29,46 @@ enum Update {
     Stops(Result<Vec<Stop>, String>),
     Vehicles(Result<Vec<Vehicle>, String>),
     Departures(u64, Result<Departures, String>),
-    Gtfs(Result<String, String>),
+    Gtfs(Result<Schedule, String>),
+}
+
+struct ScheduledRoute {
+    id: String,
+    short_name: String,
+    long_name: String,
+    mode: String,
+}
+
+struct Schedule {
+    status: String,
+    routes: Vec<ScheduledRoute>,
+}
+
+impl Schedule {
+    fn from_gtfs(gtfs: tunnipilet::gtfs_structures::Gtfs) -> Self {
+        let status = format!(
+            "GTFS  {} stops · {} routes · {} trips",
+            gtfs.stops.len(),
+            gtfs.routes.len(),
+            gtfs.trips.len()
+        );
+        let mut routes: Vec<_> = gtfs
+            .routes
+            .into_values()
+            .map(|route| ScheduledRoute {
+                id: route.id,
+                short_name: route.short_name.unwrap_or_default(),
+                long_name: route.long_name.unwrap_or_default(),
+                mode: format!("{:?}", route.route_type),
+            })
+            .collect();
+        routes.sort_by(|a, b| {
+            a.short_name
+                .cmp(&b.short_name)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Self { status, routes }
+    }
 }
 
 async fn fetch<T>(
@@ -58,6 +97,10 @@ struct App {
     vehicles_status: String,
     departure_status: String,
     gtfs_status: String,
+    schedule: Option<Schedule>,
+    catalog: bool,
+    route_query: String,
+    route_selected: usize,
     pending_stop: Option<u64>,
     departure_task: Option<tokio::task::JoinHandle<()>>,
     request_id: u64,
@@ -89,6 +132,10 @@ impl App {
             vehicles_status: "Loading vehicles...".into(),
             departure_status: "Select a stop".into(),
             gtfs_status: "Loading GTFS schedule...".into(),
+            schedule: None,
+            catalog: false,
+            route_query: String::new(),
+            route_selected: 0,
             pending_stop: None,
             departure_task: None,
             request_id: 0,
@@ -131,14 +178,7 @@ impl App {
         tokio::spawn(async move {
             let result = fetch(client.gtfs(), Duration::from_secs(120))
                 .await
-                .map(|gtfs| {
-                    format!(
-                        "GTFS  {} stops · {} routes · {} trips",
-                        gtfs.stops.len(),
-                        gtfs.routes.len(),
-                        gtfs.trips.len()
-                    )
-                });
+                .map(Schedule::from_gtfs);
             let _ = tx.send(Update::Gtfs(result));
         });
     }
@@ -174,6 +214,20 @@ impl App {
         self.filtered_stops()
             .get(self.selected)
             .map(|&i| &self.stops[i])
+    }
+
+    fn filtered_routes(&self) -> Vec<&ScheduledRoute> {
+        let query = self.route_query.to_lowercase();
+        self.schedule
+            .iter()
+            .flat_map(|schedule| &schedule.routes)
+            .filter(|route| {
+                route.id.to_lowercase().contains(&query)
+                    || route.short_name.to_lowercase().contains(&query)
+                    || route.long_name.to_lowercase().contains(&query)
+                    || route.mode.to_lowercase().contains(&query)
+            })
+            .collect()
     }
 
     fn selection_changed(&mut self) {
@@ -252,7 +306,14 @@ impl App {
                 }
                 Update::Gtfs(result) => {
                     self.gtfs_pending = false;
-                    self.gtfs_status = result.unwrap_or_else(|e| format!("GTFS: {e}"))
+                    match result {
+                        Ok(schedule) => {
+                            self.gtfs_status = schedule.status.clone();
+                            self.schedule = Some(schedule);
+                            self.route_selected = 0;
+                        }
+                        Err(error) => self.gtfs_status = format!("GTFS: {error}"),
+                    }
                 }
                 Update::Departures(id, result) => {
                     if self.pending_stop != Some(id) {
@@ -293,6 +354,23 @@ impl App {
             return true;
         }
         if self.searching {
+            if self.catalog {
+                match code {
+                    KeyCode::Esc | KeyCode::Enter => self.searching = false,
+                    KeyCode::Backspace => {
+                        self.route_query.pop();
+                        self.route_selected = 0;
+                    }
+                    KeyCode::Char(c)
+                        if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        self.route_query.push(c);
+                        self.route_selected = 0;
+                    }
+                    _ => {}
+                }
+                return false;
+            }
             match code {
                 KeyCode::Esc | KeyCode::Enter => self.searching = false,
                 KeyCode::Backspace => {
@@ -314,7 +392,12 @@ impl App {
         match code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('/') => self.searching = true,
-            KeyCode::Char('b') | KeyCode::Enter => self.board = !self.board,
+            KeyCode::Char('g') => {
+                self.catalog = !self.catalog;
+                self.board = false;
+            }
+            KeyCode::Char('b') | KeyCode::Enter if !self.catalog => self.board = !self.board,
+            KeyCode::Esc if self.catalog => self.catalog = false,
             KeyCode::Esc if self.board => self.board = false,
             KeyCode::Char('r') => {
                 if self.stops.is_empty() {
@@ -327,6 +410,14 @@ impl App {
                     self.fetch_vehicles();
                 }
                 self.fetch_departures();
+            }
+            KeyCode::Down | KeyCode::Char('j') if self.catalog => {
+                if self.route_selected + 1 < self.filtered_routes().len() {
+                    self.route_selected += 1;
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') if self.catalog && self.route_selected > 0 => {
+                self.route_selected -= 1;
             }
             KeyCode::Down | KeyCode::Char('j') if !self.board => {
                 let count = self.filtered_stops().len();
@@ -421,7 +512,9 @@ fn draw(frame: &mut Frame, app: &App) {
             Style::default().fg(Color::White).bold(),
         ),
         Span::styled(
-            if app.board {
+            if app.catalog {
+                "  ◆ GTFS ROUTES"
+            } else if app.board {
                 "  ◆ DEPARTURE BOARD"
             } else {
                 "  ◆ EXPLORER"
@@ -433,7 +526,9 @@ fn draw(frame: &mut Frame, app: &App) {
         Paragraph::new(header).block(panel(" ◆ ", Color::Cyan)),
         rows[0],
     );
-    if app.board {
+    if app.catalog {
+        draw_routes(frame, rows[1], app);
+    } else if app.board {
         draw_departures(frame, rows[1], app, true);
     } else {
         let columns = Layout::default()
@@ -450,10 +545,12 @@ fn draw(frame: &mut Frame, app: &App) {
     }
     let help = if app.searching {
         "Type to filter · Enter/Esc finish · Ctrl-C quit"
+    } else if app.catalog {
+        "/ search routes · ↑↓ scroll · G / Esc explorer · Q quit"
     } else if app.board {
-        "B / Enter / Esc explorer · R refresh · Q quit"
+        "B / Enter / Esc explorer · G routes · R refresh · Q quit"
     } else {
-        "/ search · ↑↓ select · B / Enter board · R refresh · Q quit"
+        "/ search · ↑↓ select · B board · G routes · R refresh · Q quit"
     };
     frame.render_widget(
         Paragraph::new(vec![
@@ -465,6 +562,65 @@ fn draw(frame: &mut Frame, app: &App) {
         ])
         .block(panel(" CONTROLS ", Color::Blue)),
         rows[2],
+    );
+}
+
+fn draw_routes(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(1)])
+        .split(area);
+    frame.render_widget(
+        Paragraph::new(format!(
+            "{}{}",
+            app.route_query,
+            if app.searching { "▏" } else { "" }
+        ))
+        .style(Style::default().fg(Color::Yellow))
+        .block(panel(" SEARCH STATIC ROUTES / ", Color::Yellow)),
+        chunks[0],
+    );
+    let routes = app.filtered_routes();
+    let title = format!(
+        " GTFS ROUTES · {} matches · not a live service list ",
+        routes.len()
+    );
+    if app.schedule.is_none() {
+        frame.render_widget(
+            Paragraph::new(app.gtfs_status.as_str())
+                .wrap(Wrap { trim: true })
+                .block(panel(title, Color::Magenta)),
+            chunks[1],
+        );
+        return;
+    }
+    let items = routes.iter().map(|route| {
+        ListItem::new(Line::from(vec![
+            Span::styled(
+                format!(" {:<6} ", route.short_name),
+                Style::default().fg(Color::Black).bg(Color::Cyan).bold(),
+            ),
+            Span::raw(format!("  {}  ", route.long_name)),
+            Span::styled(
+                format!("{} · #{}", route.mode, route.id),
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]))
+    });
+    let mut state =
+        ListState::default().with_selected((!routes.is_empty()).then_some(app.route_selected));
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(panel(title, Color::Magenta))
+            .highlight_style(
+                Style::default()
+                    .bg(Color::Rgb(45, 35, 75))
+                    .fg(Color::White)
+                    .bold(),
+            )
+            .highlight_symbol("❯ "),
+        chunks[1],
+        &mut state,
     );
 }
 
@@ -761,6 +917,10 @@ mod tests {
             vehicles_status: "Ready".into(),
             departure_status: "Ready".into(),
             gtfs_status: "Ready".into(),
+            schedule: None,
+            catalog: false,
+            route_query: String::new(),
+            route_selected: 0,
             pending_stop: None,
             departure_task: None,
             request_id: 0,
@@ -855,5 +1015,59 @@ mod tests {
             .collect();
         assert!(text.contains("GTFS loaded"));
         assert!(text.contains("search"));
+    }
+
+    #[test]
+    fn route_catalog_filters_and_renders_schedule_data() {
+        let mut app = fixture_app();
+        app.schedule = Some(Schedule {
+            status: "GTFS loaded".into(),
+            routes: vec![
+                ScheduledRoute {
+                    id: "bus-5".into(),
+                    short_name: "5".into(),
+                    long_name: "Männiku - Metsakooli".into(),
+                    mode: "Bus".into(),
+                },
+                ScheduledRoute {
+                    id: "tram-1".into(),
+                    short_name: "1".into(),
+                    long_name: "Kopli - Kadriorg".into(),
+                    mode: "Tram".into(),
+                },
+            ],
+        });
+        app.key(KeyCode::Char('g'), KeyModifiers::NONE);
+        app.key(KeyCode::Char('/'), KeyModifiers::NONE);
+        for ch in "kadri".chars() {
+            app.key(KeyCode::Char(ch), KeyModifiers::NONE);
+        }
+        assert_eq!(app.filtered_routes().len(), 1);
+        assert_eq!(app.filtered_routes()[0].id, "tram-1");
+        let backend = ratatui::backend::TestBackend::new(100, 25);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("Kopli - Kadriorg"));
+        assert!(!text.contains("Männiku - Metsakooli"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires network access to Tallinn's services"]
+    async fn live_gtfs_populates_route_catalog() {
+        let schedule = Schedule::from_gtfs(Client::new().gtfs().await.unwrap());
+        assert!(!schedule.routes.is_empty());
+        assert!(
+            schedule
+                .routes
+                .iter()
+                .any(|route| !route.short_name.is_empty() && !route.long_name.is_empty())
+        );
     }
 }

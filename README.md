@@ -85,15 +85,16 @@ cargo run --example tallinn -- --location 59.437 24.7536
 ```
 
 Press `/` to search by stop name or ID, use the arrow keys to select a stop,
-and press `b` or Enter for a full-screen departure board. `r` refreshes and
-`q` quits. Vehicle positions refresh every 10 seconds (manual refresh is limited
+and press `b` or Enter for a full-screen departure board. Press `g` to browse
+and search the static GTFS route catalogue; its entries do not imply that a
+service is running now. `r` refreshes and `q` quits. Vehicle positions refresh every 10 seconds (manual refresh is limited
 to once every five seconds); departures refresh every 15 seconds. The displayed
 departure times are snapshots from the feed, not a continuously updated clock.
 
 The nearby-vehicle panel shows straight-line distances to the selected stop,
 not distances along a route. Vehicles are **not** matched to departures: the
 feeds do not provide a reliable trip identifier for that association. GTFS is
-downloaded separately and its schedule totals are shown in the footer. Location
+downloaded separately and its route catalogue and schedule totals are shown. Location
 is optional and supplied explicitly; the example does not access device GPS.
 Feed failures are shown in the dashboard and the last successful snapshot is
 retained where possible.
