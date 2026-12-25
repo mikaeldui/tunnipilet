@@ -74,6 +74,33 @@ for departure in departures.departures {
 
 Use `Stop::siri_id` to obtain the identifiers accepted by `departures`. It is separate from the stop's regular `Stop::id` and may be absent for stop groups.
 
+## Terminal dashboard example
+
+<img width="2112" height="1620" alt="image" src="https://github.com/user-attachments/assets/b0874c12-7c97-4ad4-981b-6f85da25eefa" />
+
+Run the colourful interactive Ratatui example in a terminal:
+
+```bash
+cargo run --example tallinn
+# Optionally sort stops by distance from your WGS84 coordinates:
+cargo run --example tallinn -- --location 59.437 24.7536
+```
+
+Press `/` to search by stop name or ID, use the arrow keys to select a stop,
+and press `b` or Enter for a full-screen departure board. Press `g` to browse
+and search the static GTFS route catalogue; its entries do not imply that a
+service is running now. `r` refreshes and `q` quits. Vehicle positions refresh every 10 seconds (manual refresh is limited
+to once every five seconds); departures refresh every 15 seconds. The displayed
+departure times are snapshots from the feed, not a continuously updated clock.
+
+The nearby-vehicle panel shows straight-line distances to the selected stop,
+not distances along a route. Vehicles are **not** matched to departures: the
+feeds do not provide a reliable trip identifier for that association. GTFS is
+downloaded separately and its route catalogue and schedule totals are shown. Location
+is optional and supplied explicitly; the example does not access device GPS.
+Feed failures are shown in the dashboard and the last successful snapshot is
+retained where possible.
+
 ## Parsing cached feeds
 
 The public parser functions are useful for fixtures or independently downloaded feed data:
